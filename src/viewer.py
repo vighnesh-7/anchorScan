@@ -37,6 +37,7 @@ def build_viewer_html(
             highlights_by_page.setdefault(occ.page_num, []).append(
                 {
                     "occ_id": occ.occurrence_id,
+                    "title": f"{occ.matched_text} ({occ.snippet})" if occ.snippet else occ.matched_text,
                     "rects": [
                         [round(r.x0, 5), round(r.y0, 5), round(r.x1, 5), round(r.y1, 5)]
                         for r in occ.rects
@@ -54,6 +55,7 @@ def build_viewer_html(
         overlay_divs: list[str] = []
         for hl in page_highlights:
             occ_id = int(hl["occ_id"])  # type: ignore[arg-type]
+            hl_title = html.escape(str(hl.get("title", "")))
             cls = "hl-box hl-active" if occ_id == clamped_occ_idx else "hl-box"
             for rect in hl["rects"]:  # type: ignore[attr-defined]
                 x0, y0, x1, y1 = rect
@@ -63,6 +65,7 @@ def build_viewer_html(
                 height_pct = (y1 - y0) * 100.0
                 overlay_divs.append(
                     f'<div class="{cls}" data-occ-id="{occ_id}" data-page="{rpage.page_num}" '
+                    f'title="{hl_title}" '
                     f'style="left:{left_pct:.4f}%;top:{top_pct:.4f}%;'
                     f'width:{width_pct:.4f}%;height:{height_pct:.4f}%;"></div>'
                 )

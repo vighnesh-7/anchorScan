@@ -1,4 +1,4 @@
-"""Parsing and deduplication helpers for company name inputs (.txt, .csv, .rtf, multiline text)."""
+"""Parsing, section-heading filtering, and deduplication helpers for company name inputs."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Iterable, Optional
 from striprtf.striprtf import rtf_to_text
 
 from src.exceptions import InputParseError
+from src.pdf_indexer import normalize_text_glyphs
 
 _LIKELY_HEADER_KEYWORDS = (
     "company",
@@ -29,7 +30,67 @@ _LIKELY_HEADER_KEYWORDS = (
     "client",
 )
 
-_SERIAL_HEADER_KEYWORDS = ("sr", "sr.", "sr no", "sr. no.", "s.no", "id", "index", "#")
+_SERIAL_HEADER_KEYWORDS = ("sr", "sr.", "sr no", "sr. no.", "s.no", "s. no.", "id", "index", "#")
+
+_SECTION_HEADING_SET = frozenset(
+    {
+        "anchor investor",
+        "anchor investors",
+        "anchor investor portion",
+        "name of anchor investor",
+        "name of the anchor investor",
+        "mutual fund",
+        "mutual funds",
+        "mutual fund scheme",
+        "mutual fund schemes",
+        "domestic mutual fund",
+        "domestic mutual funds",
+        "domestic mutual fund scheme",
+        "domestic mutual fund schemes",
+        "name of mutual fund scheme",
+        "name of the mutual fund scheme",
+        "life insurance company",
+        "life insurance companies",
+        "name of life insurance company",
+        "name of the life insurance company",
+        "pension fund",
+        "pension funds",
+        "life insurance company/pension fund",
+        "life insurance company/pension funds",
+        "life insurance companies/pension fund",
+        "life insurance companies/pension funds",
+        "life insurance/pension fund",
+        "life insurance/pension funds",
+        "life insurance company & pension fund",
+        "life insurance companies & pension funds",
+        "life insurance company and pension fund",
+        "life insurance companies and pension funds",
+        "foreign portfolio investor",
+        "foreign portfolio investors",
+        "alternative investment fund",
+        "alternative investment funds",
+        "sovereign wealth fund",
+        "sovereign wealth funds",
+        "company name",
+        "company names",
+        "sr no",
+        "sr. no",
+        "s no",
+        "s. no",
+        "total",
+        "sub total",
+        "subtotal",
+        "grand total",
+    }
+)
+
+_SECTION_HEADING_RE = re.compile(
+    r"^(?:table\s*\d+\s*[:.-]?\s*)?"
+    r"(?:name of (?:the )?)?"
+    r"(?:anchor investors?|mutual fund schemes?|domestic mutual funds?|"
+    r"life insurance compan(?:y|ies)(?:\s*[/&]\s*pension funds?)?|pension funds?)$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -54,16 +115,83 @@ def decode_text_bytes(raw_bytes: bytes) -> str:
     return raw_bytes.decode("utf-8", errors="replace")
 
 
+def _strip_outer_quotes(text: str) -> str:
+    stripped = text.strip()
+    while len(stripped) >= 2 and (
+        (stripped[0] == '"' and stripped[-1] == '"')
+        or (stripped[0] == "'" and stripped[-1] == "'")
+        or (stripped[0] == "“" and stripped[-1] == "”")
+        or (stripped[0] == "‘" and stripped[-1] == "’")
+    ):
+        stripped = stripped[1:-1].strip()
+    return stripped
+
+
+def is_section_heading(raw_line: str) -> bool:
+    """Return True if a line is a category/table heading (e.g. 'Anchor Investor', 'Mutual Fund Scheme')."""
+    if not raw_line:
+        return False
+    norm = normalize_text_glyphs(raw_line)
+    norm = " ".join(norm.split()).strip()
+    if not norm:
+        return False
+    norm = _strip_outer_quotes(norm)
+    norm = norm.lstrip("•-*–—> ").rstrip(":.-* ").strip()
+    norm = re.sub(r"\s*/\s*", "/", norm)
+    norm = " ".join(norm.split()).lower()
+    if not norm:
+        return False
+    if norm in _SECTION_HEADING_SET:
+        return True
+    return bool(_SECTION_HEADING_RE.match(norm))
+
+
+def clean_company_name(raw_line: str) -> str:
+    """Normalize glyphs, strip outer quotes and trailing footnote asterisks from a company line."""
+    text = normalize_text_glyphs(raw_line)
+    text = " ".join(text.split())
+    if not text:
+        return ""
+    text = _strip_outer_quotes(text)
+    # Strip trailing footnote markers like "COMPANY LIMITED *"
+    text = re.sub(r"(?<=[A-Za-z0-9.)])\s*\*+$", "", text)
+    return " ".join(text.split())
+
+
+def split_companies_and_headings(raw_lines: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Separate valid deduplicated company names from skipped section headings."""
+    companies: list[str] = []
+    skipped_headings: list[str] = []
+    seen_companies: set[str] = set()
+    seen_headings: set[str] = set()
+
+    for raw in raw_lines:
+        raw_clean = " ".join(normalize_text_glyphs(raw).split())
+        if not raw_clean:
+            continue
+        if is_section_heading(raw_clean):
+            key = raw_clean.casefold()
+            if key not in seen_headings:
+                seen_headings.add(key)
+                skipped_headings.append(raw_clean)
+            continue
+        cleaned = clean_company_name(raw_clean)
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key not in seen_companies:
+            seen_companies.add(key)
+            companies.append(cleaned)
+
+    return companies, skipped_headings
+
+
 def parse_multiline_text(text: str) -> list[str]:
-    """Extract cleaned non-empty company lines from raw multiline text."""
+    """Extract cleaned non-empty company lines from raw multiline text (excluding section headings)."""
     if not text:
         return []
-    items: list[str] = []
-    for line in text.splitlines():
-        cleaned = " ".join(line.split())
-        if cleaned:
-            items.append(cleaned)
-    return items
+    companies, _ = split_companies_and_headings(text.splitlines())
+    return companies
 
 
 def parse_txt(raw_bytes: bytes) -> list[str]:
@@ -170,17 +298,13 @@ def parse_csv(
     should_skip_header = inspection.has_likely_header if skip_header is None else skip_header
     rows_to_read = inspection.rows[1:] if should_skip_header and len(inspection.rows) > 1 else inspection.rows
 
-    items: list[str] = []
-    for row in rows_to_read:
-        if target_col < len(row):
-            cleaned = " ".join(row[target_col].split())
-            if cleaned:
-                items.append(cleaned)
-    return items
+    raw_items = [row[target_col] for row in rows_to_read if target_col < len(row)]
+    companies, _ = split_companies_and_headings(raw_items)
+    return companies
 
 
 def parse_rtf(raw_bytes: bytes) -> list[str]:
-    """Parse company names (one per line) from an RTF payload."""
+    """Parse company names (one per line) from an RTF payload, excluding section headings."""
     text = decode_text_bytes(raw_bytes)
     if not text.strip():
         return []
@@ -197,34 +321,62 @@ def parse_rtf(raw_bytes: bytes) -> list[str]:
     return parse_multiline_text(plain_text)
 
 
+def extract_raw_lines_from_file(
+    filename: str,
+    raw_bytes: bytes,
+    csv_column_index: Optional[int] = None,
+    csv_skip_header: Optional[bool] = None,
+) -> list[str]:
+    """Extract raw un-filtered lines/cells from an uploaded .txt, .csv, or .rtf file."""
+    ext = Path(filename).suffix.lower()
+    if ext == ".txt":
+        return decode_text_bytes(raw_bytes).splitlines()
+    if ext == ".csv":
+        inspection = inspect_csv(raw_bytes)
+        if not inspection.rows:
+            return []
+        target_col = inspection.suggested_col_idx if csv_column_index is None else csv_column_index
+        if target_col < 0 or target_col >= len(inspection.columns):
+            raise InputParseError(
+                f"CSV column index {target_col} is out of range (found {len(inspection.columns)} column(s))."
+            )
+        should_skip = inspection.has_likely_header if csv_skip_header is None else csv_skip_header
+        rows_to_read = inspection.rows[1:] if should_skip and len(inspection.rows) > 1 else inspection.rows
+        return [row[target_col] for row in rows_to_read if target_col < len(row)]
+    if ext == ".rtf":
+        text = decode_text_bytes(raw_bytes)
+        if not text.strip():
+            return []
+        if not text.lstrip().startswith("{\\rtf"):
+            raise InputParseError("Uploaded .rtf file does not start with a valid RTF header ({\\rtf).")
+        normalized_rtf = re.sub(r"(?<!\\)((?:\\\\)*)\\(\r?\n)", r"\1\\par\2", text)
+        try:
+            plain_text = rtf_to_text(normalized_rtf, errors="ignore")
+        except Exception as exc:
+            raise InputParseError(f"Failed to parse RTF content: {exc}") from exc
+        return plain_text.splitlines()
+    raise InputParseError(f"Unsupported company list file format '{ext}'. Please upload .txt, .csv, or .rtf.")
+
+
 def parse_company_file(
     filename: str,
     raw_bytes: bytes,
     csv_column_index: Optional[int] = None,
     csv_skip_header: Optional[bool] = None,
 ) -> list[str]:
-    """Parse company names from an uploaded .txt, .csv, or .rtf file."""
-    ext = Path(filename).suffix.lower()
-    if ext == ".txt":
-        return parse_txt(raw_bytes)
-    if ext == ".csv":
-        return parse_csv(raw_bytes, column_index=csv_column_index, skip_header=csv_skip_header)
-    if ext == ".rtf":
-        return parse_rtf(raw_bytes)
-    raise InputParseError(f"Unsupported company list file format '{ext}'. Please upload .txt, .csv, or .rtf.")
+    """Parse company names from an uploaded .txt, .csv, or .rtf file (excluding section headings)."""
+    raw_lines = extract_raw_lines_from_file(
+        filename,
+        raw_bytes,
+        csv_column_index=csv_column_index,
+        csv_skip_header=csv_skip_header,
+    )
+    companies, _ = split_companies_and_headings(raw_lines)
+    return companies
 
 
 def merge_and_deduplicate(sources: Iterable[Iterable[str]]) -> list[str]:
-    """Merge company name iterables, preserving order and deduplicating case-insensitively."""
-    seen: set[str] = set()
-    result: list[str] = []
-    for source in sources:
-        for raw_name in source:
-            cleaned = " ".join(raw_name.split())
-            if not cleaned:
-                continue
-            key = cleaned.casefold()
-            if key not in seen:
-                seen.add(key)
-                result.append(cleaned)
-    return result
+    """Merge company name iterables, preserving order, excluding headings, and deduplicating case-insensitively."""
+    all_raw = (item for source in sources for item in source)
+    companies, _ = split_companies_and_headings(all_raw)
+    return companies

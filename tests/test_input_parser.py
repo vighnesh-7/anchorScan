@@ -7,12 +7,14 @@ import pytest
 from src.exceptions import InputParseError
 from src.input_parser import (
     inspect_csv,
+    is_section_heading,
     merge_and_deduplicate,
     parse_company_file,
     parse_csv,
     parse_multiline_text,
     parse_rtf,
     parse_txt,
+    split_companies_and_headings,
 )
 
 
@@ -64,7 +66,7 @@ BARODA BNP PARIBAS CHILDREN\'92S FUND}"""
     assert parsed == [
         "Atomberg Technologies Limited",
         "T. ROWE PRICE INTERNATIONAL SMALL-CAP EQUITY TRUST",
-        "BARODA BNP PARIBAS CHILDREN’S FUND",
+        "BARODA BNP PARIBAS CHILDREN'S FUND",
     ]
 
 
@@ -86,3 +88,28 @@ def test_merge_and_deduplicate_preserves_order_case_insensitively():
         ]
     )
     assert merged == ["HDFC Mutual Fund", "BSE Limited", "ICICI Securities Limited"]
+
+
+def test_filters_section_headings_footnote_markers_and_homoglyphs():
+    sample_lines = [
+        "“Anchor Investor”",
+        "NIPPON LIFE INDIA TRUSTEE LTD-A/C NIPPON INDIA SMALL CAP FUND",
+        "PUBLIC SECTOR PENSION INVESTMENT BOARD - IIFL ASSET MANAGEMENT LIMITED *",
+        "ASHOKA WHITEOAK ICAV - ASHOK\u0410 WHITEOAK EMERGING MARKETS EQUITY FUND",
+        "“Mutual Fund Scheme”",
+        "SBI RESURGENT INDIA OPPORTUNITIES SCHEME",
+        "“Life Insurance Company/Pension Fund”",
+        "HDFC LIFE INSURANCE COMPANY LIMITED *",
+        "Anchor Investors:",
+        "Mutual Fund Schemes",
+    ]
+    companies, skipped = split_companies_and_headings(sample_lines)
+    assert len(companies) == 5
+    assert "PUBLIC SECTOR PENSION INVESTMENT BOARD - IIFL ASSET MANAGEMENT LIMITED" in companies
+    assert "HDFC LIFE INSURANCE COMPANY LIMITED" in companies
+    assert "ASHOKA WHITEOAK ICAV - ASHOKA WHITEOAK EMERGING MARKETS EQUITY FUND" in companies
+    assert len(skipped) == 5
+    assert is_section_heading("“Anchor Investor”")
+    assert is_section_heading("“Mutual Fund Scheme”")
+    assert is_section_heading("“Life Insurance Company/Pension Fund”")
+    assert not is_section_heading("ICICI Securities Limited")

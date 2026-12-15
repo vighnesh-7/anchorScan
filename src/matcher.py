@@ -8,7 +8,7 @@ from typing import Literal
 
 from rapidfuzz import fuzz
 
-from src.pdf_indexer import PageTextIndex, PdfDocumentIndex
+from src.pdf_indexer import PageTextIndex, PdfDocumentIndex, normalize_text_glyphs
 
 MatchMode = Literal["exact", "fuzzy"]
 MatchKind = Literal["exact", "contains", "normalized", "fuzzy"]
@@ -66,12 +66,16 @@ class _PunctNormPage:
     norm_text: str
     norm_to_canon: tuple[int, ...]
     tokens: tuple[tuple[str, int, int], ...]
+    compact_text: str
+    compact_to_canon: tuple[int, ...]
 
 
 def _build_punct_norm_page(page: PageTextIndex) -> _PunctNormPage:
     norm_chars: list[str] = []
     norm_to_canon: list[int] = []
     tokens: list[tuple[str, int, int]] = []
+    compact_chars: list[str] = []
+    compact_to_canon: list[int] = []
 
     text = page.canonical_text
     tok_start: int | None = None
@@ -82,6 +86,8 @@ def _build_punct_norm_page(page: PageTextIndex) -> _PunctNormPage:
             lower_ch = ch.lower()
             norm_chars.append(lower_ch)
             norm_to_canon.append(idx)
+            compact_chars.append(lower_ch)
+            compact_to_canon.append(idx)
             if tok_start is None:
                 tok_start = idx
             tok_chars.append(lower_ch)
@@ -105,6 +111,8 @@ def _build_punct_norm_page(page: PageTextIndex) -> _PunctNormPage:
         norm_text="".join(norm_chars),
         norm_to_canon=tuple(norm_to_canon),
         tokens=tuple(tokens),
+        compact_text="".join(compact_chars),
+        compact_to_canon=tuple(compact_to_canon),
     )
 
 
@@ -191,10 +199,36 @@ def _overlaps(span: tuple[int, int], existing: list[tuple[int, int]]) -> bool:
 def _match_page_exact(
     page: PageTextIndex,
     pattern: re.Pattern[str],
+    norm_page: _PunctNormPage | None = None,
+    compact_query: str = "",
 ) -> list[tuple[int, int, MatchKind, float]]:
     hits: list[tuple[int, int, MatchKind, float]] = []
+    accepted_spans: list[tuple[int, int]] = []
     for match in pattern.finditer(page.canonical_text):
-        hits.append((match.start(), match.end(), "exact", 100.0))
+        s, e = match.start(), match.end()
+        accepted_spans.append((s, e))
+        hits.append((s, e, "exact", 100.0))
+
+    # On RapidOCR pages where adjacent uppercase words may lack spaces, allow boundary-checked compact match
+    if (
+        page.extraction_source == "ocr"
+        and page.ocr_backend == "rapidocr"
+        and norm_page is not None
+        and len(compact_query) >= 6
+        and norm_page.compact_text
+    ):
+        for m in re.finditer(re.escape(compact_query), norm_page.compact_text):
+            cs = norm_page.compact_to_canon[m.start()]
+            ce = norm_page.compact_to_canon[m.end() - 1] + 1
+            if _overlaps((cs, ce), accepted_spans):
+                continue
+            left_ok = cs == 0 or not page.canonical_text[cs - 1].isalnum()
+            right_ok = ce >= len(page.canonical_text) or not page.canonical_text[ce].isalnum()
+            if left_ok and right_ok:
+                accepted_spans.append((cs, ce))
+                hits.append((cs, ce, "exact", 100.0))
+
+    hits.sort(key=lambda item: item[0])
     return hits
 
 
@@ -236,6 +270,17 @@ def _match_page_fuzzy(
         accepted_spans.append((cs, ce))
         kind: MatchKind = "normalized" if " " in norm_query or len(norm_query) == (ce - cs) else "contains"
         results.append((cs, ce, kind, 98.0))
+
+    # 2b. Compact alphanumeric match (handles space splits like "EDEL WEISS" vs "EDELWEISS" or RapidOCR)
+    compact_query = norm_query.replace(" ", "")
+    if len(compact_query) >= 8 and norm_page.compact_text:
+        for m in re.finditer(re.escape(compact_query), norm_page.compact_text):
+            cs = norm_page.compact_to_canon[m.start()]
+            ce = norm_page.compact_to_canon[m.end() - 1] + 1
+            if _overlaps((cs, ce), accepted_spans):
+                continue
+            accepted_spans.append((cs, ce))
+            results.append((cs, ce, "normalized", 96.0))
 
     # 3. Token-window fuzzy similarity for spelling/punctuation variations
     if compact_alnum_len >= 4 and norm_page.tokens:
@@ -280,9 +325,12 @@ def match_companies(
     fuzzy_threshold: float = 85.0,
 ) -> ScanResult:
     """Search for all company names across the indexed PDF pages."""
+    need_norm_pages = mode == "fuzzy" or any(
+        p.extraction_source == "ocr" and p.ocr_backend == "rapidocr" for p in doc_index.pages
+    )
     norm_pages = (
         [_build_punct_norm_page(p) for p in doc_index.pages]
-        if mode == "fuzzy"
+        if need_norm_pages
         else []
     )
 
@@ -291,24 +339,32 @@ def match_companies(
     total_occurrences = 0
 
     for raw_query in queries:
-        query = " ".join(raw_query.split())
+        query = " ".join(normalize_text_glyphs(raw_query).split())
         if not query:
             continue
         exact_pattern = _build_exact_pattern(query)
         if exact_pattern is None:
             continue
 
-        norm_query = _normalize_punct_query(query) if mode == "fuzzy" else ""
+        norm_query = _normalize_punct_query(query) if need_norm_pages else ""
+        compact_query = norm_query.replace(" ", "")
         occurrences: list[MatchOccurrence] = []
         occ_counter = 0
 
         for page_idx, page in enumerate(doc_index.pages):
+            norm_p = norm_pages[page_idx] if norm_pages else None
             if mode == "exact":
-                raw_hits = _match_page_exact(page, exact_pattern)
+                raw_hits = _match_page_exact(
+                    page,
+                    exact_pattern,
+                    norm_page=norm_p,
+                    compact_query=compact_query,
+                )
             else:
+                assert norm_p is not None
                 raw_hits = _match_page_fuzzy(
                     page=page,
-                    norm_page=norm_pages[page_idx],
+                    norm_page=norm_p,
                     exact_pattern=exact_pattern,
                     norm_query=norm_query,
                     fuzzy_threshold=fuzzy_threshold,
