@@ -23,10 +23,10 @@ AnchorScan is a Streamlit application that searches both text-layer and pictured
   - Automatically extracts Table 1 (*Anchor Investors*), Table 2 (*Mutual Fund Schemes*), and Table 3 (*Life Insurance Companies / Pension Funds*) across single or multi-page tables
   - Identifies Top 5 companies by `"No of Equity Shares allocated as a % of Anchor Investor Portion"` per table, automatically including all tied entries at the 5th-highest percentage (e.g., all 7 companies if 7 share the top/cutoff percentage)
   - One-click **Highlight All Top 5** across all 3 tables, per-table Top-5 highlighting, or individual row click-to-jump
-- **Interactive Two-Column Results & Exports:**
+- **Interactive Two-Column Results & Top-5 Export:**
   - **Side Panel:** Switch between **Matched List** and **Top 5 by Allocation %**, filter/sort matches, click to highlight & scroll, and jump directly to specific pages
   - **Interactive PDF Preview:** High-DPI rendered pages with overlay highlight rectangles, active/inactive match coloring, `Prev / Next` occurrence stepper, page jumper, and zoom controls (`60%–180%`)
-  - **Export Options:** Download matched results as `.csv`, `.txt`, or `.rtf`, and export the Top-5 table summary as `.csv`
+  - **Top-5 Summary Export:** Download the extracted Top-5 allocation table summary as `.csv`
 
 ## Project Structure
 
@@ -43,11 +43,9 @@ anchorScan/
 │   ├── pdf_indexer.py      # Unified native + OCR text indexing & PNG page rendering
 │   ├── matcher.py          # Exact whole-word & fuzzy/contains matching with normalized rects
 │   ├── table_analyzer.py   # 3-table extractor & tie-aware Top-5 allocation % analyzer
-│   ├── exporters.py        # CSV, TXT, and RTF report generators
 │   └── viewer.py           # Interactive HTML/CSS/JS PDF viewer component
 └── tests/
     ├── test_app_ui.py
-    ├── test_exporters.py
     ├── test_input_parser.py
     ├── test_matcher.py
     ├── test_ocr_and_tables.py

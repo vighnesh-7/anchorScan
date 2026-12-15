@@ -196,6 +196,17 @@ def _overlaps(span: tuple[int, int], existing: list[tuple[int, int]]) -> bool:
     return any(s0 < e1 and s1 < e0 for s1, e1 in existing)
 
 
+def _enclosing_alnum_token(text: str, cs: int, ce: int) -> str:
+    left = cs
+    while left > 0 and text[left - 1].isalnum():
+        left -= 1
+    right = ce
+    n = len(text)
+    while right < n and text[right].isalnum():
+        right += 1
+    return text[left:right]
+
+
 def _match_page_exact(
     page: PageTextIndex,
     pattern: re.Pattern[str],
@@ -209,14 +220,16 @@ def _match_page_exact(
         accepted_spans.append((s, e))
         hits.append((s, e, "exact", 100.0))
 
-    # On RapidOCR pages where adjacent uppercase words may lack spaces, allow boundary-checked compact match
+    # On RapidOCR pages where adjacent uppercase words are often glued without spaces
+    # (e.g. "BANDHANBUSINESSCYCLEFUND"), match within glued OCR tokens safely.
     if (
         page.extraction_source == "ocr"
         and page.ocr_backend == "rapidocr"
         and norm_page is not None
-        and len(compact_query) >= 6
+        and len(compact_query) >= 3
         and norm_page.compact_text
     ):
+        q_len = len(compact_query)
         for m in re.finditer(re.escape(compact_query), norm_page.compact_text):
             cs = norm_page.compact_to_canon[m.start()]
             ce = norm_page.compact_to_canon[m.end() - 1] + 1
@@ -225,6 +238,23 @@ def _match_page_exact(
             left_ok = cs == 0 or not page.canonical_text[cs - 1].isalnum()
             right_ok = ce >= len(page.canonical_text) or not page.canonical_text[ce].isalnum()
             if left_ok and right_ok:
+                accepted_spans.append((cs, ce))
+                hits.append((cs, ce, "exact", 100.0))
+                continue
+
+            enc = _enclosing_alnum_token(page.canonical_text, cs, ce)
+            is_glued_ocr_token = len(enc) >= q_len + 3
+            if not is_glued_ocr_token:
+                continue
+
+            if q_len >= 5:
+                allow = True
+            elif q_len == 4:
+                allow = left_ok or right_ok or enc.isupper()
+            else:
+                allow = (left_ok or right_ok) and enc.isupper() and len(enc) >= 10
+
+            if allow:
                 accepted_spans.append((cs, ce))
                 hits.append((cs, ce, "exact", 100.0))
 
@@ -273,7 +303,8 @@ def _match_page_fuzzy(
 
     # 2b. Compact alphanumeric match (handles space splits like "EDEL WEISS" vs "EDELWEISS" or RapidOCR)
     compact_query = norm_query.replace(" ", "")
-    if len(compact_query) >= 8 and norm_page.compact_text:
+    min_compact_len = 5 if page.extraction_source == "ocr" else 8
+    if len(compact_query) >= min_compact_len and norm_page.compact_text:
         for m in re.finditer(re.escape(compact_query), norm_page.compact_text):
             cs = norm_page.compact_to_canon[m.start()]
             ce = norm_page.compact_to_canon[m.end() - 1] + 1
@@ -306,6 +337,25 @@ def _match_page_fuzzy(
                 score = float(fuzz.ratio(norm_query, window_str))
                 if score >= fuzzy_threshold:
                     candidates.append((score, -(ce - cs), cs, ce))
+
+        # 3b. Sub-token fuzzy match inside long spaceless OCR tokens (e.g. "bandham..." vs "bandhan")
+        if page.extraction_source == "ocr" and page.ocr_backend == "rapidocr" and len(compact_query) >= 5:
+            q_len = len(compact_query)
+            for tok_text, tok_cs, tok_ce in norm_page.tokens:
+                if len(tok_text) < q_len + 4 or _overlaps((tok_cs, tok_ce), accepted_spans):
+                    continue
+                al = fuzz.partial_ratio_alignment(compact_query, tok_text, score_cutoff=fuzzy_threshold)
+                if al is None:
+                    continue
+                sub_start = al.dest_start
+                sub_end = min(len(tok_text), max(al.dest_end, sub_start + q_len))
+                sub_str = tok_text[sub_start:sub_end]
+                full_score = float(fuzz.ratio(compact_query, sub_str))
+                if full_score >= fuzzy_threshold:
+                    cs = tok_cs + sub_start
+                    ce = min(tok_ce, tok_cs + sub_end)
+                    if not _overlaps((cs, ce), accepted_spans):
+                        candidates.append((full_score, -(ce - cs), cs, ce))
 
         candidates.sort(reverse=True)
         for score, _, cs, ce in candidates:

@@ -12,7 +12,6 @@ import streamlit as st
 
 from src import pdf_loader
 from src.exceptions import AnchorScanError
-from src.exporters import export_csv, export_rtf, export_txt
 from src.input_parser import (
     extract_raw_lines_from_file,
     inspect_csv,
@@ -28,37 +27,6 @@ from src.table_analyzer import (
     top_entries_to_highlight_target,
 )
 from src.viewer import render_pdf_viewer
-
-SAMPLE_PDF_URL = (
-    "https://assets.ipopremium.in/images/ipo/"
-    "atomberg_technologies_ltd_mainboard_anchor_1796919261.pdf"
-)
-
-SAMPLE_COMPANIES_TEXT = "\n".join(
-    [
-        "“Anchor Investor”",
-        "Atomberg Technologies Limited",
-        "ICICI Securities Limited",
-        "Avendus Capital Private Limited",
-        "IIFL Capital Services Limited",
-        "BSE Limited",
-        "National Stock Exchange of India Limited",
-        "FIDELITY FUNDS - INDIA FOCUS FUND",
-        "SBI CONSUMPTION OPPORTUNITIES FUND",
-        "HDFC MUTUAL FUND - HDFC MANUFACTURING FUND",
-        "HDFC MUTUAL FUND-H-SIF HYBRID LONG-SHORT FUND",
-        "T. ROWE PRICE INTERNATIONAL SMALL-CAP EQUITY TRUST",
-        "360 ONE EQUITY OPPORTUNITY FUND-SERIES 2",
-        "EDELWEISS TRUSTEESHIP CO LTD AC - EDELWEISS MF AC - EDELWEISS EQUITY SAVINGS FUND",
-        "",
-        "“Mutual Fund Scheme”",
-        "INTEGRATED CORE STRATEGIES (ASIA) PTE. LTD.",
-        "",
-        "“Life Insurance Company/Pension Fund”",
-        "KOTAK MAHINDRA LIFE INSURANCE COMPANY LTD.",
-        "Nonexistent Benchmark Ventures Ltd",
-    ]
-)
 
 _MAX_INLINE_PAGES = 30
 _WINDOW_RADIUS = 12
@@ -92,17 +60,6 @@ def _init_session_state() -> None:
     for key, val in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = val
-
-
-def _load_sample_companies() -> None:
-    st.session_state["company_text_input"] = SAMPLE_COMPANIES_TEXT
-    st.session_state["last_error"] = None
-
-
-def _load_sample_url() -> None:
-    st.session_state["pdf_source_mode"] = "Public PDF URL"
-    st.session_state["pdf_url_input"] = SAMPLE_PDF_URL
-    st.session_state["last_error"] = None
 
 
 def _clear_results_and_reset() -> None:
@@ -241,14 +198,7 @@ def _render_inputs_section(error_slot=None) -> None:
 
     with col_companies:
         with st.container(border=True):
-            hdr_left, hdr_right = st.columns([0.65, 0.35])
-            hdr_left.subheader("1. Company Names")
-            hdr_right.button(
-                "Load Sample List",
-                on_click=_load_sample_companies,
-                use_container_width=True,
-                help="Fill sample company & anchor investor names (with section headings) for testing.",
-            )
+            st.subheader("1. Company Names")
 
             st.text_area(
                 "Enter company names (one per line)",
@@ -321,14 +271,7 @@ def _render_inputs_section(error_slot=None) -> None:
 
     with col_pdf:
         with st.container(border=True):
-            pdf_hdr_left, pdf_hdr_right = st.columns([0.65, 0.35])
-            pdf_hdr_left.subheader("2. PDF Source")
-            pdf_hdr_right.button(
-                "Load Sample URL",
-                on_click=_load_sample_url,
-                use_container_width=True,
-                help="Use the sample Atomberg IPO Anchor PDF URL.",
-            )
+            st.subheader("2. PDF Source")
 
             source_mode = st.radio(
                 "Choose PDF source",
@@ -546,8 +489,6 @@ def _format_extraction_metric(doc_index: PdfDocumentIndex) -> str:
 
 def _render_matched_side_panel(
     scan_result: ScanResult,
-    pdf_label: str,
-    mode_label: str,
     selected_company: Optional[MatchedCompanyResult],
 ) -> None:
     matched_count = len(scan_result.matched)
@@ -627,31 +568,6 @@ def _render_matched_side_panel(
                     on_click=_select_company,
                     args=(selected_company.query, first_occ_on_page),
                 )
-
-        st.markdown("##### Export Matched List")
-        dl_c1, dl_c2, dl_c3 = st.columns(3)
-        stem = Path(pdf_label).stem or "matched_companies"
-        dl_c1.download_button(
-            "CSV",
-            data=export_csv(scan_result.matched),
-            file_name=f"{stem}_matches.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
-        dl_c2.download_button(
-            "TXT",
-            data=export_txt(scan_result.matched, source_name=pdf_label, match_mode=mode_label),
-            file_name=f"{stem}_matches.txt",
-            mime="text/plain",
-            use_container_width=True,
-        )
-        dl_c3.download_button(
-            "RTF",
-            data=export_rtf(scan_result.matched, source_name=pdf_label, match_mode=mode_label),
-            file_name=f"{stem}_matches.rtf",
-            mime="application/rtf",
-            use_container_width=True,
-        )
 
     if scan_result.unmatched:
         with st.expander(f"Unmatched Companies ({len(scan_result.unmatched)})", expanded=False):
@@ -805,8 +721,6 @@ def _render_results_view(error_slot=None) -> None:
         if panel_mode == "Matched List":
             _render_matched_side_panel(
                 scan_result=scan_result,
-                pdf_label=pdf_label,
-                mode_label=mode_label,
                 selected_company=selected_company,
             )
         else:

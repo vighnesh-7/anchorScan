@@ -18,6 +18,8 @@ _MIN_NATIVE_CHARS_FOR_TEXT_PAGE = 30
 # If a page has a large raster image covering >= 45% of its area and sparse text (<150 chars, e.g. watermark), run OCR.
 _DOMINANT_IMAGE_AREA_RATIO = 0.45
 _SPARSE_TEXT_WITH_IMAGE_THRESHOLD = 150
+_FULL_PAGE_SCAN_IMAGE_RATIO = 0.55
+_FULL_PAGE_SCAN_TEXT_THRESHOLD = 450
 
 _RAPIDOCR_SINGLETON = None
 
@@ -53,7 +55,7 @@ def _get_rapidocr():
     if _RAPIDOCR_SINGLETON is None:
         from rapidocr_onnxruntime import RapidOCR
 
-        _RAPIDOCR_SINGLETON = RapidOCR()
+        _RAPIDOCR_SINGLETON = RapidOCR(use_cls=False, box_thresh=0.35)
     return _RAPIDOCR_SINGLETON
 
 
@@ -65,7 +67,7 @@ def page_needs_ocr(page: fitz.Page, native_non_ws_chars: int) -> bool:
             return True
         return False
 
-    if native_non_ws_chars < _SPARSE_TEXT_WITH_IMAGE_THRESHOLD:
+    if native_non_ws_chars < _FULL_PAGE_SCAN_TEXT_THRESHOLD:
         page_area = max(float(page.rect.width * page.rect.height), 1.0)
         max_img_ratio = 0.0
         for img_info in page.get_image_info(xrefs=False):
@@ -79,7 +81,12 @@ def page_needs_ocr(page: fitz.Page, native_non_ws_chars: int) -> bool:
             if ix1 > ix0 and iy1 > iy0:
                 ratio = ((ix1 - ix0) * (iy1 - iy0)) / page_area
                 max_img_ratio = max(max_img_ratio, ratio)
-        if max_img_ratio >= _DOMINANT_IMAGE_AREA_RATIO:
+        if max_img_ratio >= _FULL_PAGE_SCAN_IMAGE_RATIO:
+            return True
+        if (
+            max_img_ratio >= _DOMINANT_IMAGE_AREA_RATIO
+            and native_non_ws_chars < _SPARSE_TEXT_WITH_IMAGE_THRESHOLD
+        ):
             return True
 
     return False
@@ -409,7 +416,7 @@ def _xy_cut_sort(lines: list[OcrLine], depth: int = 0) -> list[OcrLine]:
 
 def run_ocr_on_page(
     page: fitz.Page,
-    dpi: int = 200,
+    dpi: int = 220,
 ) -> tuple[list[OcrLine], str]:
     """Render a PDF page to an image and extract layout-ordered OCR lines."""
     pix = page.get_pixmap(dpi=dpi, alpha=False)

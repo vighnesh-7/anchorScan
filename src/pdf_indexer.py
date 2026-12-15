@@ -369,7 +369,7 @@ def extract_pdf_index(
             if page_needs_ocr(page, native_idx.non_whitespace_count):
                 if progress_callback:
                     progress_callback(page_num, doc.page_count, True)
-                ocr_lines, backend = run_ocr_on_page(page, dpi=200)
+                ocr_lines, backend = run_ocr_on_page(page, dpi=220)
                 ocr_idx = _build_ocr_page_index(page, page_num=page_num, ocr_lines=ocr_lines, ocr_backend=backend)
                 if ocr_idx.non_whitespace_count >= native_idx.non_whitespace_count:
                     chosen = ocr_idx

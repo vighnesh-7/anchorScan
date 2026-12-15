@@ -34,28 +34,40 @@ def _create_test_pdf(dest: Path) -> Path:
 
 def test_app_end_to_end_scan_select_and_clear(tmp_path: Path):
     local_pdf = _create_test_pdf(tmp_path / "sample_anchor.pdf")
+    companies_input = "\n".join(
+        [
+            "“Anchor Investor”",
+            "Atomberg Technologies Limited",
+            "ICICI Securities Limited",
+            "“Life Insurance Company/Pension Fund”",
+            "KOTAK MAHINDRA LIFE INSURANCE COMPANY LTD.",
+            "Nonexistent Benchmark Ventures Ltd",
+        ]
+    )
 
     with patch("src.pdf_loader.download_pdf_from_url", return_value=local_pdf):
         at = AppTest.from_file("app.py", default_timeout=20)
         at.run()
         assert not at.exception
+        assert not any("Load Sample" in b.label for b in at.button)
 
-        # Load sample company list (includes section headings) and sample URL
-        next(b for b in at.button if b.label == "Load Sample List").click().run()
+        # Enter company list (including section headings) and PDF URL directly
+        at.text_area[0].set_value(companies_input).run()
         assert not at.exception
         assert any("Filtered out" in c.value for c in at.caption)
 
-        next(b for b in at.button if b.label == "Load Sample URL").click().run()
+        at.text_input[0].set_value("https://example.com/anchor.pdf").run()
         assert not at.exception
 
         # Run Scan & Match PDF
         next(b for b in at.button if b.label == "Scan & Match PDF").click().run()
         assert not at.exception
 
-        # Verify summary metrics and matched side panel items
+        # Verify summary metrics and matched side panel items (and no matched-list export controls)
         assert len(at.metric) == 4
-        assert at.metric[0].value == "3 / 16"
+        assert at.metric[0].value == "3 / 4"
         assert at.metric[1].value == "3"
+        assert not any("Export Matched" in md.value for md in at.markdown)
 
         kotak_btn = next(
             b for b in at.button if "KOTAK MAHINDRA LIFE INSURANCE COMPANY LTD." in b.label
@@ -82,7 +94,7 @@ def test_app_displays_error_on_invalid_url_without_crashing():
     at.run()
     assert not at.exception
 
-    next(b for b in at.button if b.label == "Load Sample List").click().run()
+    at.text_area[0].set_value("Atomberg Technologies Limited").run()
     at.text_input[0].set_value("not-a-valid-url").run()
     next(b for b in at.button if b.label == "Scan & Match PDF").click().run()
 

@@ -186,3 +186,25 @@ def test_top5_includes_all_seven_companies_when_seven_tie_at_8_percent():
     assert t1.cutoff_pct == 8.0
     assert len(t1.top_entries) == 7
     assert all(item.rank == 1 and item.entry.pct_value == 8.0 for item in t1.top_entries)
+
+
+def test_ocr_exact_and_fuzzy_match_short_company_prefix_like_bandhan():
+    src_doc = _build_three_table_ipo_doc(seven_way_tie_table1=False)
+    pictured_bytes = _render_doc_as_pictured_pdf(src_doc, watermark_text="IPO PREMIUM")
+    src_doc.close()
+
+    doc_index = extract_pdf_index(pictured_bytes)
+    assert doc_index.ocr_pages_count == 2
+
+    # In RapidOCR pictured PDFs, "BANDHAN BUSINESS CYCLE FUND" may lose spaces ("BANDHANBUSINESSCYCLEFUND").
+    # Exact mode must still match "BANDHAN" while not matching "UTI" inside "SOLUTIONS".
+    res_exact = match_companies(doc_index, ["BANDHAN", "UTI"], mode="exact")
+    by_q = {m.query: m for m in res_exact.matched}
+    assert "BANDHAN" in by_q
+    assert by_q["BANDHAN"].total_occurrences == 2
+    assert by_q["BANDHAN"].pages == (2,)
+    assert "UTI" in res_exact.unmatched
+
+    res_fuzzy = match_companies(doc_index, ["BANDHAN"], mode="fuzzy", fuzzy_threshold=85.0)
+    assert res_fuzzy.matched[0].query == "BANDHAN"
+    assert res_fuzzy.matched[0].total_occurrences == 2
