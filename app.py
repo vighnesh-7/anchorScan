@@ -17,7 +17,12 @@ from src.input_parser import (
     inspect_csv,
     split_companies_and_headings,
 )
-from src.matcher import MatchedCompanyResult, ScanResult, match_companies
+from src.matcher import (
+    MatchedCompanyResult,
+    ScanResult,
+    attach_table_pct_highlights,
+    match_companies,
+)
 from src.pdf_indexer import PdfDocumentIndex, RenderedPage, extract_pdf_index, render_pages_to_base64
 from src.pdf_loader import DEFAULT_DOWNLOAD_DIR
 from src.table_analyzer import (
@@ -447,6 +452,7 @@ def _run_scan_pipeline(
 
             st.write("Analyzing allocation tables for Top-5 percentage holders (including ties)...")
             top_analysis: TopAllocationAnalysis = extract_top_allocations(doc_index)
+            scan_result = attach_table_pct_highlights(scan_result, top_analysis.all_rows)
 
             status.update(
                 label=(
@@ -535,10 +541,22 @@ def _render_matched_side_panel(
                 )
                 occ_word = "hit" if item.total_occurrences == 1 else "hits"
                 pages_text = ", ".join(str(p) for p in item.pages)
+                unique_pcts = list(
+                    dict.fromkeys(occ.pct_text for occ in item.occurrences if occ.pct_text)
+                )
+                pct_badge = ""
+                if unique_pcts:
+                    shown_pcts = ", ".join(unique_pcts[:2])
+                    if len(unique_pcts) > 2:
+                        shown_pcts += f" +{len(unique_pcts) - 2}"
+                    pct_badge = f" • {shown_pcts}"
                 extra_badge = ""
                 if item.primary_match_kind != "exact":
                     extra_badge = f" • {item.primary_match_kind} {item.best_score:.0f}%"
-                btn_label = f"{item.query}\n({item.total_occurrences} {occ_word} • p. {pages_text}{extra_badge})"
+                btn_label = (
+                    f"{item.query}\n"
+                    f"({item.total_occurrences} {occ_word} • p. {pages_text}{pct_badge}{extra_badge})"
+                )
                 st.button(
                     btn_label,
                     key=f"select_company_btn_{hashlib.sha1(item.query.encode()).hexdigest()[:12]}",

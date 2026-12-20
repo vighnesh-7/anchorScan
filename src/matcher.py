@@ -35,6 +35,8 @@ class MatchOccurrence:
     match_kind: MatchKind
     score: float
     rects: tuple[NormalizedRect, ...]
+    pct_rects: tuple[NormalizedRect, ...] = ()
+    pct_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -489,4 +491,85 @@ def match_companies(
         total_occurrences=total_occurrences,
         mode=mode,
         fuzzy_threshold=fuzzy_threshold,
+    )
+
+
+def _rect_overlap_area(a: NormalizedRect, b: NormalizedRect) -> float:
+    x_ov = min(a.x1, b.x1) - max(a.x0, b.x0)
+    if x_ov <= 0.0:
+        return 0.0
+    y_ov = min(a.y1, b.y1) - max(a.y0, b.y0)
+    if y_ov <= 0.0:
+        return 0.0
+    return x_ov * y_ov
+
+
+def attach_table_pct_highlights(
+    scan_result: ScanResult,
+    table_rows: list | tuple,
+) -> ScanResult:
+    """Attach the row's allocation-% highlight box and percentage text to matched company occurrences."""
+    if not table_rows or not scan_result.matched:
+        return scan_result
+
+    rows_by_page: dict[int, list] = {}
+    for row in table_rows:
+        if getattr(row, "pct_rects", ()) and getattr(row, "rects", ()):
+            rows_by_page.setdefault(row.page_num, []).append(row)
+
+    if not rows_by_page:
+        return scan_result
+
+    updated_companies: list[MatchedCompanyResult] = []
+    for comp in scan_result.matched:
+        updated_occs: list[MatchOccurrence] = []
+        for occ in comp.occurrences:
+            candidates = rows_by_page.get(occ.page_num, [])
+            best_row = None
+            best_area = 0.0
+            for row in candidates:
+                area = sum(
+                    _rect_overlap_area(r_occ, r_row)
+                    for r_occ in occ.rects
+                    for r_row in row.rects
+                )
+                if area > best_area:
+                    best_area = area
+                    best_row = row
+
+            if best_row is not None:
+                updated_occs.append(
+                    MatchOccurrence(
+                        occurrence_id=occ.occurrence_id,
+                        page_num=occ.page_num,
+                        matched_text=occ.matched_text,
+                        snippet=occ.snippet,
+                        match_kind=occ.match_kind,
+                        score=occ.score,
+                        rects=occ.rects,
+                        pct_rects=best_row.pct_rects,
+                        pct_text=best_row.pct_text,
+                    )
+                )
+            else:
+                updated_occs.append(occ)
+
+        updated_companies.append(
+            MatchedCompanyResult(
+                query=comp.query,
+                total_occurrences=comp.total_occurrences,
+                pages=comp.pages,
+                occurrences=tuple(updated_occs),
+                best_score=comp.best_score,
+                primary_match_kind=comp.primary_match_kind,
+            )
+        )
+
+    return ScanResult(
+        matched=tuple(updated_companies),
+        unmatched=scan_result.unmatched,
+        total_queries=scan_result.total_queries,
+        total_occurrences=scan_result.total_occurrences,
+        mode=scan_result.mode,
+        fuzzy_threshold=scan_result.fuzzy_threshold,
     )

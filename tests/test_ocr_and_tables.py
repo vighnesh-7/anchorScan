@@ -5,9 +5,16 @@ from __future__ import annotations
 import fitz
 
 from src.input_parser import parse_multiline_text
-from src.matcher import match_companies
-from src.pdf_indexer import extract_pdf_index
+from src.matcher import attach_table_pct_highlights, match_companies
+from src.pdf_indexer import (
+    PageTextIndex,
+    PageWord,
+    PdfDocumentIndex,
+    extract_pdf_index,
+    render_pages_to_base64,
+)
 from src.table_analyzer import extract_top_allocations, top_entries_to_highlight_target
+from src.viewer import build_viewer_html
 
 
 def _render_doc_as_pictured_pdf(src_doc: fitz.Document, watermark_text: str | None = None) -> bytes:
@@ -170,6 +177,19 @@ def test_pictured_pdf_triggers_ocr_even_with_watermark_and_matches_companies():
     hl_target = top_entries_to_highlight_target("All Tables Top 5", all_top)
     assert hl_target is not None
     assert hl_target.total_occurrences == 12
+    assert all(occ.pct_rects and occ.pct_text for occ in hl_target.occurrences)
+
+    enriched = attach_table_pct_highlights(res, top_analysis.all_rows)
+    assert all(
+        occ.pct_rects and occ.pct_text
+        for comp in enriched.matched
+        for occ in comp.occurrences
+    )
+
+    rendered = render_pages_to_base64(pictured_bytes, [1, 2], dpi=96)
+    viewer_html = build_viewer_html(rendered, total_pages=2, selected_company=enriched.matched[0])
+    assert "hl-pct-box" in viewer_html
+    assert "Shares Allocated %" in viewer_html
 
 
 def test_top5_includes_all_seven_companies_when_seven_tie_at_8_percent():
@@ -208,3 +228,61 @@ def test_ocr_exact_and_fuzzy_match_short_company_prefix_like_bandhan():
     res_fuzzy = match_companies(doc_index, ["BANDHAN"], mode="fuzzy", fuzzy_threshold=85.0)
     assert res_fuzzy.matched[0].query == "BANDHAN"
     assert res_fuzzy.matched[0].total_occurrences == 2
+
+
+def test_header_with_standalone_total_word_and_stacked_lines():
+    # Header has "Total" and "amount" separated by a column gap (like Anjali Labtech),
+    # plus a vertically tight 2-line wrapped cell ("EDELWEISS LIFE INSURANCE" / "COMPANY LIMITED").
+    words = (
+        PageWord(0.15, 0.05, 0.18, 0.06, "Sr."),
+        PageWord(0.20, 0.05, 0.43, 0.06, "Name of Life Insurance Company"),
+        PageWord(0.45, 0.05, 0.50, 0.06, "No. of"),
+        PageWord(0.54, 0.05, 0.60, 0.06, "No of"),
+        PageWord(0.70, 0.05, 0.74, 0.06, "Total"),
+        PageWord(0.80, 0.05, 0.85, 0.06, "amount"),
+        PageWord(0.45, 0.07, 0.51, 0.08, "Equity"),
+        PageWord(0.54, 0.07, 0.60, 0.08, "Equity"),
+        PageWord(0.54, 0.09, 0.60, 0.10, "Shares"),
+        PageWord(0.54, 0.11, 0.60, 0.12, "(%)"),
+        PageWord(0.16, 0.18, 0.17, 0.19, "1"),
+        PageWord(0.19, 0.18, 0.28, 0.19, "EDELWEISS"),
+        PageWord(0.29, 0.18, 0.43, 0.19, "LIFE INSURANCE"),
+        PageWord(0.19, 0.194, 0.34, 0.204, "COMPANY LIMITED"),
+        PageWord(0.46, 0.185, 0.51, 0.195, "92,767"),
+        PageWord(0.55, 0.185, 0.59, 0.195, "1.52%"),
+        PageWord(0.15, 0.23, 0.21, 0.24, "TOTAL"),
+        PageWord(0.46, 0.23, 0.51, 0.24, "92,767"),
+        PageWord(0.55, 0.23, 0.59, 0.24, "1.52%"),
+    )
+    page = PageTextIndex(
+        page_num=1,
+        rect_x0=0.0,
+        rect_y0=0.0,
+        width=596.0,
+        height=842.0,
+        canonical_text="EDELWEISS LIFE INSURANCE COMPANY LIMITED",
+        char_bboxes=(),
+        char_line_ids=(),
+        non_whitespace_count=40,
+        words=words,
+        extraction_source="ocr",
+        ocr_backend="rapidocr",
+    )
+    doc_index = PdfDocumentIndex(
+        total_pages=1,
+        total_non_whitespace_chars=40,
+        pages=(page,),
+        native_pages_count=0,
+        ocr_pages_count=1,
+        ocr_backends=("rapidocr",),
+    )
+    analysis = extract_top_allocations(doc_index)
+    assert len(analysis.tables) == 1
+    tbl = analysis.tables[0]
+    assert tbl.table_index == 3
+    assert tbl.total_rows == 1
+    assert tbl.top_entries[0].entry.company_name == "EDELWEISS LIFE INSURANCE COMPANY LIMITED"
+    assert tbl.top_entries[0].entry.pct_value == 1.52
+    assert len(tbl.top_entries[0].entry.pct_rects) == 1
+    pct_r = tbl.top_entries[0].entry.pct_rects[0]
+    assert 0.54 <= pct_r.x0 < pct_r.x1 <= 0.61

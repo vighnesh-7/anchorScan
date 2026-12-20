@@ -38,9 +38,18 @@ def build_viewer_html(
                 {
                     "occ_id": occ.occurrence_id,
                     "title": f"{occ.matched_text} ({occ.snippet})" if occ.snippet else occ.matched_text,
+                    "pct_title": (
+                        f"Shares Allocated %: {occ.pct_text} — {occ.matched_text}"
+                        if occ.pct_text
+                        else f"Shares Allocated % — {occ.matched_text}"
+                    ),
                     "rects": [
                         [round(r.x0, 5), round(r.y0, 5), round(r.x1, 5), round(r.y1, 5)]
                         for r in occ.rects
+                    ],
+                    "pct_rects": [
+                        [round(r.x0, 5), round(r.y0, 5), round(r.x1, 5), round(r.y1, 5)]
+                        for r in occ.pct_rects
                     ],
                 }
             )
@@ -56,6 +65,7 @@ def build_viewer_html(
         for hl in page_highlights:
             occ_id = int(hl["occ_id"])  # type: ignore[arg-type]
             hl_title = html.escape(str(hl.get("title", "")))
+            pct_title = html.escape(str(hl.get("pct_title", "")))
             cls = "hl-box hl-active" if occ_id == clamped_occ_idx else "hl-box"
             for rect in hl["rects"]:  # type: ignore[attr-defined]
                 x0, y0, x1, y1 = rect
@@ -66,6 +76,19 @@ def build_viewer_html(
                 overlay_divs.append(
                     f'<div class="{cls}" data-occ-id="{occ_id}" data-page="{rpage.page_num}" '
                     f'title="{hl_title}" '
+                    f'style="left:{left_pct:.4f}%;top:{top_pct:.4f}%;'
+                    f'width:{width_pct:.4f}%;height:{height_pct:.4f}%;"></div>'
+                )
+            pct_cls = "hl-pct-box hl-active" if occ_id == clamped_occ_idx else "hl-pct-box"
+            for rect in hl.get("pct_rects", []):  # type: ignore[attr-defined]
+                x0, y0, x1, y1 = rect
+                left_pct = x0 * 100.0
+                top_pct = y0 * 100.0
+                width_pct = (x1 - x0) * 100.0
+                height_pct = (y1 - y0) * 100.0
+                overlay_divs.append(
+                    f'<div class="{pct_cls}" data-occ-id="{occ_id}" data-page="{rpage.page_num}" '
+                    f'title="{pct_title}" '
                     f'style="left:{left_pct:.4f}%;top:{top_pct:.4f}%;'
                     f'width:{width_pct:.4f}%;height:{height_pct:.4f}%;"></div>'
                 )
@@ -285,9 +308,29 @@ def build_viewer_html(
     z-index: 2;
     animation: pulseHighlight 1.1s ease-out 1;
   }}
+  .hl-pct-box {{
+    position: absolute;
+    background: rgba(16, 185, 129, 0.28);
+    border: 1.5px solid rgba(5, 150, 105, 0.90);
+    border-radius: 3px;
+    pointer-events: auto;
+    cursor: pointer;
+    transition: background 0.15s ease, box-shadow 0.15s ease;
+  }}
+  .hl-pct-box.hl-active {{
+    background: rgba(16, 185, 129, 0.42);
+    border: 2px solid #047857;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.30);
+    z-index: 2;
+    animation: pulsePctHighlight 1.1s ease-out 1;
+  }}
   @keyframes pulseHighlight {{
     0% {{ box-shadow: 0 0 0 8px rgba(249, 115, 22, 0.45); }}
     100% {{ box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.32); }}
+  }}
+  @keyframes pulsePctHighlight {{
+    0% {{ box-shadow: 0 0 0 8px rgba(16, 185, 129, 0.45); }}
+    100% {{ box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.30); }}
   }}
 </style>
 </head>
@@ -354,17 +397,20 @@ def build_viewer_html(
       if (occCounter) {{
         occCounter.textContent = "Match " + (activeOccIdx + 1) + " / " + occMeta.length;
       }}
-      const boxes = document.querySelectorAll(".hl-box");
+      const boxes = document.querySelectorAll(".hl-box, .hl-pct-box");
       let firstActiveBox = null;
       boxes.forEach((box) => {{
         const oid = parseInt(box.getAttribute("data-occ-id"), 10);
         if (oid === activeOccIdx) {{
           box.classList.add("hl-active");
-          if (!firstActiveBox) firstActiveBox = box;
+          if (!firstActiveBox && box.classList.contains("hl-box")) firstActiveBox = box;
         }} else {{
           box.classList.remove("hl-active");
         }}
       }});
+      if (!firstActiveBox) {{
+        firstActiveBox = document.querySelector(".hl-pct-box.hl-active");
+      }}
       const meta = occMeta[activeOccIdx];
       if (meta && pageSelect) {{
         pageSelect.value = String(meta.page_num);
@@ -379,7 +425,7 @@ def build_viewer_html(
       }}
     }}
 
-    document.querySelectorAll(".hl-box").forEach((box) => {{
+    document.querySelectorAll(".hl-box, .hl-pct-box").forEach((box) => {{
       box.addEventListener("click", () => {{
         const oid = parseInt(box.getAttribute("data-occ-id"), 10);
         setActiveOcc(oid, true);

@@ -52,6 +52,7 @@ class TableRowEntry:
     pct_value: float
     pct_text: str
     rects: tuple[NormalizedRect, ...]
+    pct_rects: tuple[NormalizedRect, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,7 @@ class TopAllocationAnalysis:
     """Top-5 allocation analysis across all detected tables in the document."""
 
     tables: tuple[TableTopResult, ...]
+    all_rows: tuple[TableRowEntry, ...] = ()
 
 
 @dataclass
@@ -96,14 +98,26 @@ def _build_cell_fragments(words: tuple[PageWord, ...]) -> list[_CellFragment]:
         return []
 
     sorted_words = sorted(words, key=lambda w: (round(w.y0, 3), w.x0))
-    # First form vertical line clusters so words on the same horizontal visual line gather together
+    # First form vertical line clusters; never merge words that overlap horizontally (stacked lines).
     row_clusters: list[list[PageWord]] = []
     for w in sorted_words:
         wy_c = (w.y0 + w.y1) * 0.5
+        wh = max(w.y1 - w.y0, 0.002)
         placed = False
-        for cluster in reversed(row_clusters[-6:]):
+        for cluster in reversed(row_clusters[-8:]):
             cy_c = sum((cw.y0 + cw.y1) * 0.5 for cw in cluster) / len(cluster)
-            if abs(wy_c - cy_c) <= 0.0085:
+            ch = sum(max(cw.y1 - cw.y0, 0.002) for cw in cluster) / len(cluster)
+            # Check vertical alignment using strict center distance or >=45% vertical overlap
+            v_overlap = min(w.y1, max(cw.y1 for cw in cluster)) - max(w.y0, min(cw.y0 for cw in cluster))
+            vert_aligned = abs(wy_c - cy_c) <= 0.006 or v_overlap >= 0.45 * min(wh, ch)
+            if not vert_aligned:
+                continue
+            # Two words on the same horizontal line should not overlap in X
+            x_overlaps = any(
+                (min(w.x1, cw.x1) - max(w.x0, cw.x0)) > 0.005
+                for cw in cluster
+            )
+            if not x_overlaps:
                 cluster.append(w)
                 placed = True
                 break
@@ -230,15 +244,8 @@ def _find_table_headers_and_totals(
             pending_hint = hint
             last_hint = hint
 
-        # Check for Total row
-        has_total_word = any(_TOTAL_RE.match(f.text.strip()) for f in band)
-        has_pct = any(_parse_pct_value(f.text) is not None for f in band)
-        if has_total_word and (has_pct or len(band) >= 2):
-            totals.append(min(f.y0 for f in band))
-            i += 1
-            continue
-
         # Check for table header start ("S. No." / "Sr." / "Name of ..." + equity/shares/price)
+        # Must run BEFORE Total detection because column headers often include "Total amount ...".
         is_hdr_start = (
             "name of" in low_band
             or "nameof" in compact_band
@@ -260,7 +267,7 @@ def _find_table_headers_and_totals(
             while j < len(bands):
                 nxt = bands[j]
                 nxt_y0 = min(f.y0 for f in nxt)
-                if (nxt_y0 - hdr_y1) > 0.025 or (nxt_y0 - hdr_y0) > 0.14:
+                if (nxt_y0 - hdr_y1) > 0.025 or (nxt_y0 - hdr_y0) > 0.22:
                     break
                 # Stop if next band looks like a data row (starts with serial or contains %)
                 nxt_has_pct = any(_parse_pct_value(f.text) is not None for f in nxt)
@@ -280,6 +287,18 @@ def _find_table_headers_and_totals(
                 pending_hint = None
                 i = j
                 continue
+
+        # Check for Total row (only standalone summary row with numeric/% values, never a header)
+        has_total_word = any(_TOTAL_RE.match(f.text.strip()) for f in band)
+        has_pct = any(_parse_pct_value(f.text) is not None for f in band)
+        has_shares = any(_is_shares_token(f.text) for f in band)
+        looks_like_hdr_text = any(
+            k in compact_band for k in ("amount", "equity", "shares", "bidprice", "nameof")
+        )
+        if has_total_word and not looks_like_hdr_text and (has_pct or has_shares):
+            totals.append(min(f.y0 for f in band))
+            i += 1
+            continue
 
         i += 1
 
@@ -472,6 +491,14 @@ def _extract_rows_from_region(
             )
             for f in sorted(row_name_frags, key=lambda fr: (fr.y0, fr.x0))
         )
+        pct_rects = (
+            NormalizedRect(
+                x0=max(0.0, pf.x0 - 0.0025),
+                y0=max(0.0, pf.y0 - 0.0015),
+                x1=min(1.0, pf.x1 + 0.0025),
+                y1=min(1.0, pf.y1 + 0.0015),
+            ),
+        )
 
         entries.append(
             TableRowEntry(
@@ -486,6 +513,7 @@ def _extract_rows_from_region(
                 pct_value=pct_val,
                 pct_text=f"{pct_val:.2f}%",
                 rects=rects,
+                pct_rects=pct_rects,
             )
         )
 
@@ -529,6 +557,7 @@ def _reconcile_table_percentages(rows: list[TableRowEntry]) -> list[TableRowEntr
                         pct_value=expected_pct,
                         pct_text=f"{expected_pct:.2f}%",
                         rects=row.rects,
+                        pct_rects=row.pct_rects,
                     )
                 )
                 continue
@@ -633,10 +662,12 @@ def extract_top_allocations(doc_index: PdfDocumentIndex) -> TopAllocationAnalysi
 
     # Compute Top-5 (including all ties at rank 5) for each table
     table_results: list[TableTopResult] = []
+    all_rows_out: list[TableRowEntry] = []
     for t_idx in sorted(rows_by_table.keys()):
         raw_rows = _reconcile_table_percentages(rows_by_table[t_idx])
         if not raw_rows:
             continue
+        all_rows_out.extend(raw_rows)
         sorted_rows = sorted(raw_rows, key=lambda r: -r.pct_value)
         cutoff_pct = sorted_rows[min(4, len(sorted_rows) - 1)].pct_value
         qualifying = [r for r in sorted_rows if r.pct_value >= (cutoff_pct - 1e-6)]
@@ -660,7 +691,7 @@ def extract_top_allocations(doc_index: PdfDocumentIndex) -> TopAllocationAnalysi
             )
         )
 
-    return TopAllocationAnalysis(tables=tuple(table_results))
+    return TopAllocationAnalysis(tables=tuple(table_results), all_rows=tuple(all_rows_out))
 
 
 def top_entries_to_highlight_target(
@@ -689,6 +720,8 @@ def top_entries_to_highlight_target(
             match_kind="exact",
             score=100.0,
             rects=item.entry.rects,
+            pct_rects=item.entry.pct_rects,
+            pct_text=item.entry.pct_text,
         )
         for i, item in enumerate(sorted_items)
     )
